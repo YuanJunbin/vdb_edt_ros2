@@ -35,3 +35,17 @@ vdb_map:
 
     occ_grid_topic: "/occ_grid"
     dist_slice_topic: "/dist_slice"
+
+    # 2D height-band projection (MapEx bridge). Off by default. When enabled,
+    # every (x, y) column of the voxel band z in [map2d_z_min, map2d_z_max]
+    # becomes one nav_msgs/OccupancyGrid cell on map2d_topic (transient_local,
+    # resolution = vox_size, frame = world_frame_id) plus a
+    # <map2d_topic>/get_map service. OCC if any band voxel is occupied; FREE if
+    # none is and >= map2d_free_min_fraction of the band is known free; else
+    # UNKNOWN. Updated incrementally from touched columns only.
+    # enable_map2d: true
+    # map2d_z_min: 2.5
+    # map2d_z_max: 3.5
+    # map2d_free_min_fraction: 0.5
+    # map2d_update_duration: 0.5
+    # map2d_topic: "/map2d"

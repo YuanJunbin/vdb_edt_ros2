@@ -88,6 +88,11 @@
 
 #include "vdb_edt/frontier_cluster.h"
 
+// 2D height-band projection (MapEx bridge)
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/srv/get_map.hpp>
+#include "vdb_edt/map2d_projection.h"
+
 // Prefer constexpr over macro for compile-time constants.
 static constexpr int kPoseQueueSize = 20;
 
@@ -414,6 +419,45 @@ private:
     // 2: check_surface_frontier_26
     // 3: check_frontier_26
     int frontier_type_;
+
+private: // 2D height-band projection (MapEx bridge)
+    // Collapses the voxel band z in [MAP2D_Z_MIN, MAP2D_Z_MAX] into one
+    // nav_msgs/OccupancyGrid cell per (i, j) column, published on MAP2D_TOPIC
+    // (transient_local) and served via "<MAP2D_TOPIC>/get_map"
+    // (nav_msgs/srv/GetMap). Column rule: OCC if any band voxel is occupied;
+    // FREE if none is occupied and at least
+    // ceil(MAP2D_FREE_MIN_FRACTION * band_size) voxels are known free;
+    // UNKNOWN otherwise. Incremental: update_occmap records every column
+    // whose band voxels changed three-state (unknown/free/occ) and
+    // update_map2d re-evaluates only those columns. Disabled by default
+    // (ENABLE_MAP2D = false): no grid, no publisher, no timer.
+    bool ENABLE_MAP2D = false;
+    double MAP2D_Z_MIN = 2.5;
+    double MAP2D_Z_MAX = 3.5;
+    double MAP2D_FREE_MIN_FRACTION = 0.5;
+    double MAP2D_UPDATE_DURATION = 0.5;
+    std::string MAP2D_TOPIC = "/map2d";
+
+    int map2d_k_lo_ = 0;  // band in voxel index (inclusive)
+    int map2d_k_hi_ = -1;
+
+    std::unique_ptr<Map2DProjection> map2d_;
+    mutable std::mutex map2d_mutex_; // guards map2d_ (timer / service run on different executor threads)
+
+    // Touched-column double buffer, same pattern as the frontier patch.
+    // Coord z is always 0 (column key = (i, j, 0)).
+    std::unique_ptr<UpdatedArea> map2d_patch_write_ = std::make_unique<UpdatedArea>();
+    std::unique_ptr<UpdatedArea> map2d_patch_read_ = std::make_unique<UpdatedArea>();
+    std::mutex map2d_swap_lock_;
+
+    rclcpp::TimerBase::SharedPtr update_map2d_timer_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr map2d_pub_;
+    rclcpp::Service<nav_msgs::srv::GetMap>::SharedPtr map2d_srv_;
+
+    void update_map2d();
+    void publish_map2d();
+    void map2d_service_cb(const std::shared_ptr<nav_msgs::srv::GetMap::Request> req,
+                          std::shared_ptr<nav_msgs::srv::GetMap::Response> res);
 
     static inline bool check_frontier_6(const openvdb::FloatGrid::ConstAccessor &acc,
                                         const openvdb::Coord &ijk,

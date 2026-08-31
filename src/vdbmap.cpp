@@ -172,6 +172,41 @@ void VDBMap::initialize()
                                                                  std::bind(&VDBMap::update_frontier, this));
     }
 
+    if (ENABLE_MAP2D)
+    {
+        if (!(MAP2D_Z_MAX > MAP2D_Z_MIN))
+        {
+            RCLCPP_ERROR(node_handle_->get_logger(),
+                         "[VDBMap] map2d band invalid (z_min %.2f >= z_max %.2f); disabling map2d",
+                         MAP2D_Z_MIN, MAP2D_Z_MAX);
+            ENABLE_MAP2D = false;
+        }
+        else
+        {
+            map2d_k_lo_ = openvdb::Coord::round(
+                              grid_logocc_->worldToIndex(openvdb::Vec3d(0.0, 0.0, MAP2D_Z_MIN))).z();
+            map2d_k_hi_ = openvdb::Coord::round(
+                              grid_logocc_->worldToIndex(openvdb::Vec3d(0.0, 0.0, MAP2D_Z_MAX))).z();
+            map2d_ = std::make_unique<Map2DProjection>(
+                VOX_SIZE, worldframeId, 0.5 * (MAP2D_Z_MIN + MAP2D_Z_MAX));
+            map2d_pub_ = node_handle_->create_publisher<nav_msgs::msg::OccupancyGrid>(
+                MAP2D_TOPIC, rclcpp::QoS(1).transient_local().reliable());
+            map2d_srv_ = node_handle_->create_service<nav_msgs::srv::GetMap>(
+                MAP2D_TOPIC + "/get_map",
+                std::bind(&VDBMap::map2d_service_cb, this,
+                          std::placeholders::_1, std::placeholders::_2));
+            update_map2d_timer_ = node_handle_->create_wall_timer(
+                std::chrono::duration<double>(MAP2D_UPDATE_DURATION),
+                std::bind(&VDBMap::update_map2d, this));
+            RCLCPP_INFO(node_handle_->get_logger(),
+                        "[VDBMap] map2d enabled: band z [%.2f, %.2f] m = k [%d, %d], "
+                        "free if >= %.0f%% of %d band voxels known free, topic %s @ %.1f s",
+                        MAP2D_Z_MIN, MAP2D_Z_MAX, map2d_k_lo_, map2d_k_hi_,
+                        100.0 * MAP2D_FREE_MIN_FRACTION, map2d_k_hi_ - map2d_k_lo_ + 1,
+                        MAP2D_TOPIC.c_str(), MAP2D_UPDATE_DURATION);
+        }
+    }
+
     // Convert SENSOR_RANGE / START_RANGE from world (m) to index (voxels)
     {
         openvdb::Vec3d max_sense_dist(SENSOR_RANGE);
@@ -324,6 +359,14 @@ void VDBMap::setup_parameters()
 
     node_handle_->declare_parameter<double>("safe_robot_radius_xy", 0.5);
     node_handle_->declare_parameter<double>("safe_robot_height_z", 0.2);
+
+    // 2D height-band projection (MapEx bridge), dormant unless enabled.
+    node_handle_->declare_parameter<bool>("enable_map2d", ENABLE_MAP2D);
+    node_handle_->declare_parameter<double>("map2d_z_min", MAP2D_Z_MIN);
+    node_handle_->declare_parameter<double>("map2d_z_max", MAP2D_Z_MAX);
+    node_handle_->declare_parameter<double>("map2d_free_min_fraction", MAP2D_FREE_MIN_FRACTION);
+    node_handle_->declare_parameter<double>("map2d_update_duration", MAP2D_UPDATE_DURATION);
+    node_handle_->declare_parameter<std::string>("map2d_topic", MAP2D_TOPIC);
 }
 
 bool VDBMap::load_mapping_para()
@@ -470,6 +513,13 @@ bool VDBMap::load_mapping_para()
     report_bool("enable_frontier_cluster", enable_frontier_cluster_);
     report_bool("enable_occ_shell_map", enable_occ_shell_map_);
     report_int("occ_shell_radius", occ_shell_radius_);
+
+    report_bool("enable_map2d", ENABLE_MAP2D);
+    report_double("map2d_z_min", MAP2D_Z_MIN);
+    report_double("map2d_z_max", MAP2D_Z_MAX);
+    report_double("map2d_free_min_fraction", MAP2D_FREE_MIN_FRACTION);
+    report_double("map2d_update_duration", MAP2D_UPDATE_DURATION);
+    node_handle_->get_parameter("map2d_topic", MAP2D_TOPIC);
 
     if (!enable_frontier_map_)
     {
@@ -1408,6 +1458,8 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
 
     // potential new frontiers
     std::unordered_set<openvdb::Coord, CoordHash> patch_local;
+    // map2d: columns (i, j, 0) whose band voxels changed three-state
+    std::unordered_set<openvdb::Coord, CoordHash> map2d_patch_local;
 
     const openvdb::Vec3d origin_ijk =
         grid_map->worldToIndex(openvdb::Vec3d(origin.x(), origin.y(), origin.z()));
@@ -1512,6 +1564,17 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
                                             static_cast<float>(L_MIN),
                                             static_cast<float>(L_MAX));
 
+            if (ENABLE_MAP2D && ijk.z() >= map2d_k_lo_ && ijk.z() <= map2d_k_hi_)
+            {
+                // Any unknown/free/occ transition in the band marks the column.
+                const bool was_occ_2d = known && (ll_old >= occ_thresh);
+                const bool now_occ_2d = (ll_new >= occ_thresh);
+                if (!known || was_occ_2d != now_occ_2d)
+                {
+                    map2d_patch_local.insert(openvdb::Coord(ijk.x(), ijk.y(), 0));
+                }
+            }
+
             if (DEBUG_WATCH_VOXEL && ijk == watch_ijk_)
             {
                 RCLCPP_WARN(node_handle_->get_logger(),
@@ -1604,6 +1667,11 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
     {
         std::lock_guard<std::mutex> slk(swap_lock);
         patch_write->insert(patch_local.begin(), patch_local.end());
+    }
+    if (!map2d_patch_local.empty())
+    {
+        std::lock_guard<std::mutex> slk(map2d_swap_lock_);
+        map2d_patch_write_->insert(map2d_patch_local.begin(), map2d_patch_local.end());
     }
 }
 
@@ -2055,4 +2123,103 @@ void VDBMap::inflated_grid_message(const openvdb::Int32Grid::Ptr &grid,
     pcl::toROSMsg(*pcl_cloud, disp_msg);
     disp_msg.header.frame_id = worldframeId;
     disp_msg.header.stamp = node_handle_->now();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// 2D height-band projection (MapEx bridge)
+
+void VDBMap::update_map2d()
+{
+    UpdatedArea snap;
+    {
+        std::lock_guard<std::mutex> g(map2d_swap_lock_);
+        std::swap(map2d_patch_write_, map2d_patch_read_);
+        snap = std::move(*map2d_patch_read_);
+    }
+    if (snap.empty())
+    {
+        return;
+    }
+
+    timing::Timer update_map2d_timer("UpdateMap2D");
+
+    const int band_n = map2d_k_hi_ - map2d_k_lo_ + 1;
+    const int min_free = std::max(1, static_cast<int>(std::ceil(MAP2D_FREE_MIN_FRACTION * band_n)));
+    const float occ_thresh = static_cast<float>(L_THRESH);
+
+    // Evaluate columns under the map read lock, apply under the raster lock
+    // (never hold both: the cloud callback writes the map, the service reads
+    // the raster).
+    std::vector<std::pair<openvdb::Coord, int8_t>> updates;
+    updates.reserve(snap.size());
+    {
+        std::shared_lock<std::shared_mutex> rlk(map_mutex);
+        openvdb::FloatGrid::ConstAccessor acc = grid_logocc_->getConstAccessor();
+        for (const openvdb::Coord &col : snap)
+        {
+            int n_occ = 0;
+            int n_free = 0;
+            for (int k = map2d_k_lo_; k <= map2d_k_hi_; ++k)
+            {
+                float v = 0.f;
+                if (acc.probeValue(openvdb::Coord(col.x(), col.y(), k), v))
+                {
+                    if (v >= occ_thresh)
+                    {
+                        ++n_occ;
+                    }
+                    else
+                    {
+                        ++n_free;
+                    }
+                }
+            }
+            int8_t state = Map2DProjection::UNKNOWN;
+            if (n_occ > 0)
+            {
+                state = Map2DProjection::OCC;
+            }
+            else if (n_free >= min_free)
+            {
+                state = Map2DProjection::FREE;
+            }
+            updates.emplace_back(col, state);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> g(map2d_mutex_);
+        for (const auto &u : updates)
+        {
+            map2d_->set_cell(u.first.x(), u.first.y(), u.second);
+        }
+    }
+    update_map2d_timer.Stop();
+
+    publish_map2d();
+}
+
+void VDBMap::publish_map2d()
+{
+    if (!map2d_pub_)
+    {
+        return;
+    }
+    nav_msgs::msg::OccupancyGrid msg;
+    {
+        std::lock_guard<std::mutex> g(map2d_mutex_);
+        if (map2d_->empty())
+        {
+            return;
+        }
+        msg = map2d_->to_msg(node_handle_->now());
+    }
+    map2d_pub_->publish(msg);
+}
+
+void VDBMap::map2d_service_cb(const std::shared_ptr<nav_msgs::srv::GetMap::Request> /*req*/,
+                              std::shared_ptr<nav_msgs::srv::GetMap::Response> res)
+{
+    std::lock_guard<std::mutex> g(map2d_mutex_);
+    res->map = map2d_->to_msg(node_handle_->now());
 }

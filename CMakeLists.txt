@@ -19,6 +19,7 @@ find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(Eigen3 REQUIRED)
 
@@ -38,6 +39,7 @@ add_library(vdb_edt STATIC
   src/timing.cc
   src/vdbmap.cpp
   src/frontier_cluster.cpp
+  src/map2d_projection.cpp
 )
 # target_include_directories(vdb_edt PUBLIC include)
 target_include_directories(vdb_edt PUBLIC
@@ -57,6 +59,7 @@ ament_target_dependencies(vdb_edt PUBLIC
   geometry_msgs
   visualization_msgs
   std_msgs
+  nav_msgs
   pcl_conversions
   Eigen3
 )
@@ -78,6 +81,7 @@ ament_target_dependencies(vdb_edt_node
   geometry_msgs
   visualization_msgs
   std_msgs
+  nav_msgs
   pcl_conversions
 )
 
