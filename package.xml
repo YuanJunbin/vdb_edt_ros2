@@ -2,10 +2,11 @@
 <package format="3">
   <name>vdb_edt</name>
   <version>0.0.0</version>
-  <description>The vdb_edt package</description>
+  <description>OpenVDB occupancy map with incremental EDT, dual-channel inflation and frontier clustering (based on VDB-EDT by Delong Zhu)</description>
 
-  <maintainer email="zhudelong@todo.todo">zhudelong</maintainer>
-  <license>TODO</license>
+  <maintainer email="junbiny@andrew.cmu.edu">Junbin Yuan</maintainer>
+  <author>Delong Zhu</author>
+  <license>BSD-3-Clause</license>
 
   <!-- Build system -->
   <buildtool_depend>ament_cmake</buildtool_depend>
@@ -33,6 +34,7 @@
   <build_export_depend>eigen3_cmake_module</build_export_depend>
   <exec_depend>eigen3_cmake_module</exec_depend>
 
+  <test_depend>ament_cmake_gtest</test_depend>
   <export>
     <build_type>ament_cmake</build_type>
   </export>

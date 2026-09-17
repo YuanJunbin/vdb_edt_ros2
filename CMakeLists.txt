@@ -37,8 +37,9 @@ add_library(vdb_edt STATIC
   src/dynamicVDBEDT.cpp
   src/timing.cc
   src/vdbmap.cpp
-  src/frontier_cluster.cpp
+  src/frontier_clusters.cpp
 )
+
 # target_include_directories(vdb_edt PUBLIC include)
 target_include_directories(vdb_edt PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -112,6 +113,12 @@ install(DIRECTORY
 install(EXPORT export_vdb_edt
   DESTINATION share/${PROJECT_NAME}/cmake
 )
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_frontier_clusters test/test_frontier_clusters.cpp)
+  target_link_libraries(test_frontier_clusters vdb_edt)
+endif()
 
 ament_export_dependencies(OpenVDB Eigen3)
 ament_export_targets(export_vdb_edt HAS_LIBRARY_TARGET)

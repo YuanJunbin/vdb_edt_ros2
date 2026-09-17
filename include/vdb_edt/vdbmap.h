@@ -27,7 +27,11 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
- */
+ *
+ * Modified by Carnegie Mellon University, 2026: dual-channel inflation map,
+ * inflation/log-odds queries and ray checks, frontier flag maintenance and the
+ * vdb_edt::FrontierClusters integration (SPDX-License-Identifier: BSD-3-Clause).
+*/
 
 #ifndef _VDBMAP_H_
 #define _VDBMAP_H_
@@ -86,7 +90,7 @@
 #include "vdb_edt/dynamicVDBEDT.h"
 #include "vdb_edt/timing.h"
 
-#include "vdb_edt/frontier_cluster.h"
+#include "vdb_edt/frontier_clusters.h"
 
 // Prefer constexpr over macro for compile-time constants.
 static constexpr int kPoseQueueSize = 20;
@@ -386,7 +390,7 @@ private: // distance map
 
 public: // frontier map
     openvdb::BoolGrid::Ptr grid_frontier_;
-    FrontierManager frontier_manager_;
+    vdb_edt::FrontierClusters frontier_clusters_;
 
 private:
     void initialize_frontier_manager();

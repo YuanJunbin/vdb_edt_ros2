@@ -27,7 +27,11 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
- */
+ *
+ * Modified by Carnegie Mellon University, 2026: dual-channel inflation map,
+ * inflation/log-odds queries and ray checks, frontier flag maintenance and the
+ * vdb_edt::FrontierClusters integration (SPDX-License-Identifier: BSD-3-Clause).
+*/
 
 #include "vdb_edt/vdbmap.h"
 #include "vdb_edt/ray_trace_util.h"
@@ -217,7 +221,21 @@ VDBMap::~VDBMap()
 
 void VDBMap::initialize_frontier_manager()
 {
-    frontier_manager_.initialize(grid_frontier_);
+    vdb_edt::FrontierParams fp;
+    node_handle_->get_parameter("frontier_cluster.min_voxels", fp.min_cluster_voxels);
+    node_handle_->get_parameter("frontier_cluster.max_extent_m", fp.max_cluster_extent_m);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_radius_min_m", fp.viewpoint_radius_min_m);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_radius_max_m", fp.viewpoint_radius_max_m);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_radius_steps", fp.viewpoint_radius_steps);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_yaw_samples", fp.viewpoint_yaw_samples);
+    node_handle_->get_parameter("frontier_cluster.min_visible_voxels", fp.min_visible_voxels);
+    node_handle_->get_parameter("frontier_cluster.visibility_samples", fp.visibility_samples);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_z_min_m", fp.viewpoint_z_min_m);
+    node_handle_->get_parameter("frontier_cluster.viewpoint_z_max_m", fp.viewpoint_z_max_m);
+    node_handle_->get_parameter("frontier_cluster.reject_frontier_inflation", fp.reject_frontier_inflation);
+    fp.inflation_channel_delta = FRONTIER_INFLATION_DELTA;
+    fp.occupied_logodds = static_cast<float>(L_THRESH);
+    frontier_clusters_.configure(fp, grid_logocc_->transformPtr());
     frontier_cluster_pub_ = node_handle_->create_publisher<sensor_msgs::msg::PointCloud2>(
         "/frontier_clusters", 5);
     viewpoints_pub_ = node_handle_->create_publisher<geometry_msgs::msg::PoseArray>(
@@ -324,6 +342,18 @@ void VDBMap::setup_parameters()
 
     node_handle_->declare_parameter<double>("safe_robot_radius_xy", 0.5);
     node_handle_->declare_parameter<double>("safe_robot_height_z", 0.2);
+    // frontier clustering / viewpoint sampling (vdb_edt::FrontierParams)
+    node_handle_->declare_parameter<int>("frontier_cluster.min_voxels", 5);
+    node_handle_->declare_parameter<double>("frontier_cluster.max_extent_m", 2.0);
+    node_handle_->declare_parameter<double>("frontier_cluster.viewpoint_radius_min_m", 1.2);
+    node_handle_->declare_parameter<double>("frontier_cluster.viewpoint_radius_max_m", 1.8);
+    node_handle_->declare_parameter<int>("frontier_cluster.viewpoint_radius_steps", 3);
+    node_handle_->declare_parameter<int>("frontier_cluster.viewpoint_yaw_samples", 16);
+    node_handle_->declare_parameter<int>("frontier_cluster.min_visible_voxels", 3);
+    node_handle_->declare_parameter<int>("frontier_cluster.visibility_samples", 24);
+    node_handle_->declare_parameter<double>("frontier_cluster.viewpoint_z_min_m", -1.0e9);
+    node_handle_->declare_parameter<double>("frontier_cluster.viewpoint_z_max_m", 1.0e9);
+    node_handle_->declare_parameter<bool>("frontier_cluster.reject_frontier_inflation", false);
 }
 
 bool VDBMap::load_mapping_para()
@@ -474,11 +504,6 @@ bool VDBMap::load_mapping_para()
     if (!enable_frontier_map_)
     {
         RCLCPP_WARN(log, "Frontier clustering disabled because frontier is disabled");
-        enable_frontier_cluster_ = false;
-    }
-    if (!enable_dist_map_)
-    {
-        RCLCPP_WARN(log, "Frontier clustering disabled because dist map is disabled");
         enable_frontier_cluster_ = false;
     }
 
@@ -1734,21 +1759,14 @@ void VDBMap::update_frontier()
         }
     }
 
-    openvdb::BoolGrid::ConstAccessor frontier_acc_read = grid_frontier_->getConstAccessor();
-    openvdb::FloatGrid::ConstAccessor occgrid_acc_read = grid_logocc_->getConstAccessor();
-
-    // Frontier Clustering
+    // Frontier clustering + viewpoint sampling on the changed region (reads only)
     if (enable_frontier_cluster_)
-    { // RCLCPP_INFO(node_handle_->get_logger(), "Start clustering.");
-        openvdb::CoordBBox expanded_box = frontier_manager_.expand_update_box(update_box, VOX_SIZE);
-        frontier_manager_.reset_changed_clusters(expanded_box, frontier_acc_read);
-        // RCLCPP_INFO(node_handle_->get_logger(), "Reset changed clusters.");
-        frontier_manager_.frontier_clustering(grid_frontier_, expanded_box);
-        // RCLCPP_INFO(node_handle_->get_logger(), "Frontier clustered.");
-        frontier_manager_.compute_frontiers_to_visit(occgrid_acc_read, grid_distance_);
-        // RCLCPP_INFO(node_handle_->get_logger(), "viewpoints generated.");
-        frontier_manager_.update_frontier_cost_matrix();
-        // RCLCPP_INFO(node_handle_->get_logger(), "Cost matrix updated.");
+    {
+        {
+            std::shared_lock<std::shared_mutex> rlk(map_mutex);
+            frontier_clusters_.update(update_box, *grid_frontier_, *grid_logocc_,
+                                      enable_inflated_map_ ? grid_inflated_.get() : nullptr);
+        }
         vis_frontier_clusters();
         vis_frontier_viewpoints();
     }
@@ -1812,15 +1830,27 @@ void VDBMap::vis_frontier_clusters()
     {
         return;
     }
-
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_xyzi(new pcl::PointCloud<pcl::PointXYZI>);
-    frontier_manager_.clusters_to_pcl(cloud_xyzi);
-
+    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZI>);
+    const openvdb::math::Transform &tf = grid_logocc_->transform();
+    for (const vdb_edt::FrontierCluster &c : frontier_clusters_.clusters())
+    {
+        for (const openvdb::Coord &v : c.voxels)
+        {
+            const openvdb::Vec3d w = tf.indexToWorld(v);
+            pcl::PointXYZI pt;
+            pt.x = static_cast<float>(w.x());
+            pt.y = static_cast<float>(w.y());
+            pt.z = static_cast<float>(w.z());
+            pt.intensity = static_cast<float>(c.id % 32); // colour by cluster
+            cloud->points.push_back(pt);
+        }
+    }
+    cloud->width = static_cast<uint32_t>(cloud->points.size());
+    cloud->height = 1;
     sensor_msgs::msg::PointCloud2 msg;
-    pcl::toROSMsg(*cloud_xyzi, msg);
-    msg.header.frame_id = worldframeId; // 和你的 map/frame 对齐
+    pcl::toROSMsg(*cloud, msg);
+    msg.header.frame_id = worldframeId;
     msg.header.stamp = node_handle_->now();
-
     frontier_cluster_pub_->publish(msg);
 }
 
@@ -1830,34 +1860,26 @@ void VDBMap::vis_frontier_viewpoints()
     {
         return;
     }
-
-    std::vector<Viewpoint> vps;
-    frontier_manager_.export_viewpoints(vps);
-
     geometry_msgs::msg::PoseArray pa;
     pa.header.frame_id = worldframeId;
     pa.header.stamp = node_handle_->now();
-
-    pa.poses.reserve(vps.size());
-
-    for (const auto &vp : vps)
+    for (const vdb_edt::FrontierCluster &c : frontier_clusters_.clusters())
     {
-        geometry_msgs::msg::Pose pose;
-        pose.position.x = vp.pos_.x();
-        pose.position.y = vp.pos_.y();
-        pose.position.z = vp.pos_.z();
-
-        tf2::Quaternion q;
-        q.setRPY(0.0, 0.0, vp.yaw_);
-
-        pose.orientation.x = q.x();
-        pose.orientation.y = q.y();
-        pose.orientation.z = q.z();
-        pose.orientation.w = q.w();
-
-        pa.poses.push_back(pose);
+        for (const vdb_edt::Viewpoint &vp : c.viewpoints)
+        {
+            geometry_msgs::msg::Pose pose;
+            pose.position.x = vp.position.x();
+            pose.position.y = vp.position.y();
+            pose.position.z = vp.position.z();
+            tf2::Quaternion q;
+            q.setRPY(0.0, 0.0, vp.yaw);
+            pose.orientation.x = q.x();
+            pose.orientation.y = q.y();
+            pose.orientation.z = q.z();
+            pose.orientation.w = q.w();
+            pa.poses.push_back(pose);
+        }
     }
-
     viewpoints_pub_->publish(pa);
 }
 
