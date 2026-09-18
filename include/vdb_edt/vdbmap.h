@@ -90,6 +90,7 @@
 #include "vdb_edt/dynamicVDBEDT.h"
 #include "vdb_edt/timing.h"
 
+#include <std_msgs/msg/int32.hpp>
 #include "vdb_edt/frontier_clusters.h"
 
 // Prefer constexpr over macro for compile-time constants.
@@ -409,6 +410,10 @@ private:
                          std::shared_ptr<pcl::PointCloud<pcl::PointXYZ>> &pc_out);
 
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr frontier_cluster_pub_;
+    // best viewpoint per cluster, score order (consumed by the exploration manager)
+    rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr ranked_viewpoints_pub_;
+    rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr frontier_count_pub_;
+    void publish_ranked_viewpoints();
     rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr viewpoints_pub_;
     void vis_frontier_clusters();
     void vis_frontier_viewpoints();

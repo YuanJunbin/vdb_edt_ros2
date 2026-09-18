@@ -240,6 +240,10 @@ void VDBMap::initialize_frontier_manager()
         "/frontier_clusters", 5);
     viewpoints_pub_ = node_handle_->create_publisher<geometry_msgs::msg::PoseArray>(
         "/frontier_viewpoints", 5);
+    ranked_viewpoints_pub_ = node_handle_->create_publisher<geometry_msgs::msg::PoseArray>(
+        "/frontier_ranked_viewpoints", 5);
+    frontier_count_pub_ = node_handle_->create_publisher<std_msgs::msg::Int32>(
+        "/frontier_voxel_count", 5);
 }
 
 //////////////////////////////////////////////////////////////////////////////////
@@ -1769,6 +1773,7 @@ void VDBMap::update_frontier()
         }
         vis_frontier_clusters();
         vis_frontier_viewpoints();
+        publish_ranked_viewpoints();
     }
 
     update_FRONTIER_timer.Stop();
@@ -1881,6 +1886,52 @@ void VDBMap::vis_frontier_viewpoints()
         }
     }
     viewpoints_pub_->publish(pa);
+}
+
+void VDBMap::publish_ranked_viewpoints()
+{
+    if (frontier_count_pub_)
+    {
+        std_msgs::msg::Int32 n;
+        n.data = static_cast<int32_t>(grid_frontier_->activeVoxelCount());
+        frontier_count_pub_->publish(n);
+    }
+    if (!ranked_viewpoints_pub_)
+    {
+        return;
+    }
+    Eigen::Vector3d robot = Eigen::Vector3d::Zero();
+    try
+    {
+        const auto t = tf_buffer_->lookupTransform(worldframeId, robotframeId, tf2::TimePointZero);
+        robot = Eigen::Vector3d(t.transform.translation.x, t.transform.translation.y, t.transform.translation.z);
+    }
+    catch (const tf2::TransformException &)
+    {
+        // rank from the origin until the robot pose is available
+    }
+    std::vector<vdb_edt::ScoredViewpoint> ranked;
+    frontier_clusters_.rankedViewpoints(robot, ranked);
+
+    geometry_msgs::msg::PoseArray pa;
+    pa.header.frame_id = worldframeId;
+    pa.header.stamp = node_handle_->now();
+    pa.poses.reserve(ranked.size());
+    for (const vdb_edt::ScoredViewpoint &vp : ranked)
+    {
+        geometry_msgs::msg::Pose pose;
+        pose.position.x = vp.position.x();
+        pose.position.y = vp.position.y();
+        pose.position.z = vp.position.z();
+        tf2::Quaternion q;
+        q.setRPY(0.0, 0.0, vp.yaw);
+        pose.orientation.x = q.x();
+        pose.orientation.y = q.y();
+        pose.orientation.z = q.z();
+        pose.orientation.w = q.w();
+        pa.poses.push_back(pose);
+    }
+    ranked_viewpoints_pub_->publish(pa);
 }
 
 
