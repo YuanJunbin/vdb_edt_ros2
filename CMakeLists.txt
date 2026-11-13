@@ -118,6 +118,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_frontier_clusters test/test_frontier_clusters.cpp)
   target_link_libraries(test_frontier_clusters vdb_edt)
+  ament_add_gtest(test_ray_integration test/test_ray_integration.cpp)
+  target_link_libraries(test_ray_integration vdb_edt)
 endif()
 
 ament_export_dependencies(OpenVDB Eigen3)

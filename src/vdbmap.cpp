@@ -264,28 +264,12 @@ rclcpp::Node::SharedPtr VDBMap::get_node_handle() const
 
 void VDBMap::set_voxel_size(openvdb::GridBase &grid, double vs)
 {
-    // const openvdb::math::Vec3d offset(vs / 2., vs / 2., vs / 2.);
+    // Cell-centred grid: voxel ijk covers index [ijk-0.5, ijk+0.5), i.e. it is
+    // centred at indexToWorld(ijk) = ijk * vs. Every lookup uses Coord::round;
+    // ray integration uses ffa::traverseSegment (ray_trace_util.h), which
+    // follows the same convention. No half-voxel offset in the transform.
     grid_transform_ = openvdb::math::Transform::createLinearTransform(vs);
-    // tf->postTranslate(offset);
     grid.setTransform(grid_transform_);
-
-    // openvdb::Vec3d xyz_0(0.0, 0.0, 0.0);
-    // openvdb::Vec3d xyz_1(1.0, 1.0, 1.0);
-
-    // openvdb::Vec3d ijk_0d = tf->worldToIndex(xyz_0);
-    // openvdb::Vec3d ijk_1d = tf->worldToIndex(xyz_1);
-
-    // openvdb::Vec3d ijk_0(0.0, 0.0, 0.0);
-    // openvdb::Vec3d ijk_1(1.0, 1.0, 1.0);
-
-    // openvdb::Vec3d xyz_0d = tf->indexToWorld(ijk_0);
-    // openvdb::Vec3d xyz_1d = tf->indexToWorld(ijk_1);
-
-    // RCLCPP_INFO_STREAM(node_handle_->get_logger(), "check xyz position: xyz = " << xyz_0 << ", mapping to ijk = " << ijk_0d);
-    // RCLCPP_INFO_STREAM(node_handle_->get_logger(), "check xyz position: xyz = " << xyz_1 << ", mapping to ijk = " << ijk_1d);
-
-    // RCLCPP_INFO_STREAM(node_handle_->get_logger(), "check ijk position: ijk = " << ijk_0 << ", mapping to xyz = " << xyz_0d);
-    // RCLCPP_INFO_STREAM(node_handle_->get_logger(), "check ijk position: ijk = " << ijk_1 << ", mapping to xyz = " << xyz_1d);
 }
 
 openvdb::math::Transform::ConstPtr VDBMap::get_grid_transform() const
@@ -831,40 +815,21 @@ bool VDBMap::ray_esdf_clear_index(const openvdb::Coord &c0,
         return (sq >= min_clearance * min_clearance);
     }
 
-    dir /= len;
-
-    openvdb::math::Ray<double> ray(p0_ijk, dir);
-
-    const double eps = 1e-6;
-    openvdb::math::DDA<openvdb::math::Ray<double>, 0> dda(ray, 0.0, len + eps);
     std::shared_lock<std::shared_mutex> rlk(map_mutex);
 
-    double min_sq_clearance = min_clearance * min_clearance;
+    const double min_sq_clearance = min_clearance * min_clearance;
 
-    for (;;)
-    {
-        const openvdb::Coord vox = dda.voxel();
-
-        double sq = grid_distance_->query_sq_distance(vox);
-
-        if (sq < min_sq_clearance)
+    return ffa::traverseSegment(
+        p0_ijk, p1_ijk,
+        [&](const openvdb::Coord &vox, double, bool)
         {
-            hit_point = vox;
-            return false;
-        }
-
-        if (vox == c1)
-        {
-            break;
-        }
-
-        if (!(dda.time() < dda.maxTime()))
-        {
-            break;
-        }
-        dda.step();
-    }
-    return true;
+            if (grid_distance_->query_sq_distance(vox) < min_sq_clearance)
+            {
+                hit_point = vox;
+                return false;
+            }
+            return true;
+        });
 }
 
 bool VDBMap::ray_esdf_clear_index_optimistic(const openvdb::Coord &c0,
@@ -887,40 +852,22 @@ bool VDBMap::ray_esdf_clear_index_optimistic(const openvdb::Coord &c0,
         return (sq >= min_clearance * min_clearance);
     }
 
-    dir /= len;
-
-    openvdb::math::Ray<double> ray(p0_ijk, dir);
-
-    const double eps = 1e-6;
-    openvdb::math::DDA<openvdb::math::Ray<double>, 0> dda(ray, 0.0, len + eps);
     std::shared_lock<std::shared_mutex> rlk(map_mutex);
 
-    double min_sq_clearance = min_clearance * min_clearance;
+    const double min_sq_clearance = min_clearance * min_clearance;
 
-    for (;;)
-    {
-        const openvdb::Coord vox = dda.voxel();
-
-        double sq = grid_distance_->query_sq_distance(vox);
-
-        if (sq >= 0 && sq < min_sq_clearance)
+    return ffa::traverseSegment(
+        p0_ijk, p1_ijk,
+        [&](const openvdb::Coord &vox, double, bool)
         {
-            hit_point = vox;
-            return false;
-        }
-
-        if (vox == c1)
-        {
-            break;
-        }
-
-        if (!(dda.time() < dda.maxTime()))
-        {
-            break;
-        }
-        dda.step();
-    }
-    return true;
+            const double sq = grid_distance_->query_sq_distance(vox);
+            if (sq >= 0 && sq < min_sq_clearance)
+            {
+                hit_point = vox;
+                return false;
+            }
+            return true;
+        });
 }
 
 // Segment checks below use the exact Amanatides-Woo traversal from
@@ -1453,48 +1400,20 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
         {
             continue;
         }
-        dir.normalize();
-
-        openvdb::math::Ray<double> ray(origin_ijk, dir);
-        openvdb::math::DDA<openvdb::math::Ray<double>, 0> dda(
-            ray, 0.0, std::min(SENSOR_RANGE, range));
-
-        // Free space along the ray (exclude the first hit voxel).
-        for (;;)
-        {
-            const openvdb::Coord cur = dda.voxel();
-            // If stepping further would exceed/meet maxTime, `cur` is the hit voxel → don't add FREE.
-            if (!(dda.time() < dda.maxTime()))
+        ffa::integrateLidarRay(
+            origin_ijk, p_ijk, SENSOR_RANGE, HIT_THICKNESS,
+            [&](const openvdb::Coord &c)
             {
-                break;
-            }
-            VoxelEvidence &ev = ll_delta[cur];
-            ev.sum += static_cast<float>(L_FREE);
-            ++ev.n_free;
-            dda.step();
-        }
-
-        // Hit (with thickness) only if not truncated by sensor range.
-        if (range <= SENSOR_RANGE)
-        {
-            // first hit voxel
+                VoxelEvidence &ev = ll_delta[c];
+                ev.sum += static_cast<float>(L_FREE);
+                ++ev.n_free;
+            },
+            [&](const openvdb::Coord &c)
             {
-                const openvdb::Coord hit = dda.voxel();
-                VoxelEvidence &ev = ll_delta[hit];
+                VoxelEvidence &ev = ll_delta[c];
                 ev.sum += static_cast<float>(L_OCCU);
                 ++ev.n_hit;
-            }
-            // extra thickness: step then add, until maxTime
-            for (int i = 1; i < HIT_THICKNESS; ++i)
-            {
-                if (!(dda.time() < dda.maxTime()))
-                    break;
-                dda.step();
-                VoxelEvidence &ev = ll_delta[dda.voxel()];
-                ev.sum += static_cast<float>(L_OCCU);
-                ++ev.n_hit;
-            }
-        }
+            });
     }
 
     // Batch apply under lock: write occupancy & notify EDT

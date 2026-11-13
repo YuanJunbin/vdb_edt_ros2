@@ -54,10 +54,10 @@ void DynamicVDBEDT::initialize(EDTGrid::Ptr& dist_map, float vox_size, int versi
     c.status() = notQueued;
     openvdb::initialize();
     dist_map = EDTGrid::create(/*background=*/c);
-    const openvdb::Vec3d offset(vox_size/2., vox_size/2., vox_size/2.);
-    auto tf = openvdb::math::Transform::createLinearTransform(vox_size);
-    tf->postTranslate(offset);
-    dist_map->setTransform(tf);
+    // Same cell-centred transform as the occupancy grid (VDBMap::set_voxel_size):
+    // EDT cell ijk is fed from occupancy cell ijk, so both must map ijk to the
+    // same world point, i * vox_size.
+    dist_map->setTransform(openvdb::math::Transform::createLinearTransform(vox_size));
     dist_acc_ = std::make_shared<EDTGrid::Accessor>(dist_map->getAccessor());
     if (version == 0){
         inspectCellLowerF = boost::bind(&DynamicVDBEDT::inspectCellLower, this, _1, _2, _3, _4);

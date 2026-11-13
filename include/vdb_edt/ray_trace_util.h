@@ -9,6 +9,129 @@
 namespace ffa
 {
 
+// Exact voxel traversal (Amanatides & Woo) of the segment p0 -> p1, both in
+// INDEX space, on the cell-centered VDB grid: voxel i spans [i-0.5, i+0.5),
+// the same convention as Coord::round lookups and indexToWorld(ijk) = i * v.
+// (OpenVDB's math::DDA uses floor cells [i, i+1) instead; do not mix them.)
+//
+// Visits every voxel the segment crosses, in order, from Coord::round(p0) to
+// Coord::round(p1) inclusive. `visit(ijk, t_exit, last)` receives the segment
+// parameter in [0, 1] at which the segment leaves the voxel (1 for the last
+// voxel, which contains p1). Returning false from `visit` stops the
+// traversal; the function then returns false, otherwise true.
+template <typename VisitFn>
+inline bool traverseSegment(const openvdb::Vec3d &p0,
+                            const openvdb::Vec3d &p1,
+                            VisitFn &&visit)
+{
+    openvdb::Coord c = openvdb::Coord::round(p0);
+    const openvdb::Coord c_end = openvdb::Coord::round(p1);
+    const openvdb::Vec3d d = p1 - p0;
+    int step[3];
+    double t_max[3];
+    double t_delta[3];
+    for (int a = 0; a < 3; ++a)
+    {
+        if (d[a] > 0.0)
+        {
+            step[a] = 1;
+            t_delta[a] = 1.0 / d[a];
+            t_max[a] = (static_cast<double>(c[a]) + 0.5 - p0[a]) / d[a];
+        }
+        else if (d[a] < 0.0)
+        {
+            step[a] = -1;
+            t_delta[a] = -1.0 / d[a];
+            t_max[a] = (static_cast<double>(c[a]) - 0.5 - p0[a]) / d[a];
+        }
+        else
+        {
+            step[a] = 0;
+            t_delta[a] = std::numeric_limits<double>::infinity();
+            t_max[a] = std::numeric_limits<double>::infinity();
+        }
+    }
+    // At most |dx|+|dy|+|dz| boundary crossings; the guard only protects
+    // against numeric freak cases.
+    int guard = std::abs(c_end.x() - c.x()) + std::abs(c_end.y() - c.y()) +
+                std::abs(c_end.z() - c.z()) + 3;
+    while (c != c_end && guard-- > 0)
+    {
+        int a = 0;
+        if (t_max[1] < t_max[a])
+        {
+            a = 1;
+        }
+        if (t_max[2] < t_max[a])
+        {
+            a = 2;
+        }
+        if (!visit(c, std::min(t_max[a], 1.0), false))
+        {
+            return false;
+        }
+        c[a] += step[a];
+        t_max[a] += t_delta[a];
+    }
+    return visit(c_end, 1.0, true);
+}
+
+// Evidence of one LiDAR return, origin -> p, both in INDEX space, on the
+// cell-centred grid. Calls on_free(ijk) for every voxel the ray leaves before
+// p, and on_hit(ijk) for the voxel CONTAINING p plus the next
+// hit_thickness-1 voxels behind it along the ray. A return beyond
+// sensor_range (index units) is cut there and yields no hit, and the voxel
+// holding the cut point gets no evidence: it was only partly observed.
+template <typename FreeFn, typename HitFn>
+inline void integrateLidarRay(const openvdb::Vec3d &origin,
+                              const openvdb::Vec3d &p,
+                              double sensor_range,
+                              int hit_thickness,
+                              FreeFn &&on_free,
+                              HitFn &&on_hit)
+{
+    openvdb::Vec3d dir = p - origin;
+    const double range = dir.length();
+    if (range <= 0.0)
+    {
+        return;
+    }
+    dir /= range;
+    const bool truncated = range > sensor_range;
+    const openvdb::Vec3d end = truncated ? origin + dir * sensor_range : p;
+
+    traverseSegment(origin, end,
+                    [&](const openvdb::Coord &c, double t_exit, bool last)
+                    {
+                        if (!last && t_exit < 1.0)
+                        {
+                            on_free(c);
+                        }
+                        else if (last && !truncated)
+                        {
+                            on_hit(c);
+                        }
+                        return true;
+                    });
+
+    if (truncated || hit_thickness <= 1)
+    {
+        return;
+    }
+    const openvdb::Coord hit = openvdb::Coord::round(p);
+    int extra = 0;
+    traverseSegment(p, p + dir * static_cast<double>(hit_thickness + 1),
+                    [&](const openvdb::Coord &c, double, bool)
+                    {
+                        if (c == hit)
+                        {
+                            return true;
+                        }
+                        on_hit(c);
+                        return ++extra < hit_thickness - 1;
+                    });
+}
+
 // Exact voxel traversal (Amanatides & Woo) for line-of-sight checks on the
 // cell-centered VDB grid (voxel i spans [i-0.5, i+0.5) in index space).
 //
