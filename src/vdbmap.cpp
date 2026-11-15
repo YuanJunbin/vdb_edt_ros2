@@ -295,6 +295,7 @@ void VDBMap::setup_parameters()
     node_handle_->declare_parameter<double>("l_thresh", L_THRESH);
     node_handle_->declare_parameter<bool>("occ_frame_clamp", OCC_FRAME_CLAMP);
     node_handle_->declare_parameter<double>("l_free_frame", L_FREE_FRAME);
+    node_handle_->declare_parameter<std::string>("occ_update_mode", "ray_sum");
     node_handle_->declare_parameter<bool>("shorten_band_clearance", SHORTEN_BAND_CLEARANCE);
     node_handle_->declare_parameter<bool>("debug_watch_voxel", DEBUG_WATCH_VOXEL);
     node_handle_->declare_parameter<double>("watch_x", WATCH_X);
@@ -460,6 +461,22 @@ bool VDBMap::load_mapping_para()
     report_double("l_thresh", L_THRESH);
     report_bool("occ_frame_clamp", OCC_FRAME_CLAMP);
     report_double("l_free_frame", L_FREE_FRAME);
+    {
+        std::string mode = "ray_sum";
+        node_handle_->get_parameter("occ_update_mode", mode);
+        if (mode != "ray_sum" && mode != "hit_dominant")
+        {
+            RCLCPP_ERROR(log, "Unknown occ_update_mode '%s'; using ray_sum", mode.c_str());
+            mode = "ray_sum";
+        }
+        OCC_HIT_DOMINANT = (mode == "hit_dominant");
+        RCLCPP_INFO(log, "Parameter occ_update_mode set to: %s", mode.c_str());
+        if (OCC_HIT_DOMINANT && !(L_FREE_FRAME < 0.0))
+        {
+            RCLCPP_ERROR(log, "occ_update_mode=hit_dominant needs l_free_frame < 0 "
+                              "(got %f); occupied voxels could never clear", L_FREE_FRAME);
+        }
+    }
     report_bool("shorten_band_clearance", SHORTEN_BAND_CLEARANCE);
     report_bool("debug_watch_voxel", DEBUG_WATCH_VOXEL);
     report_double("watch_x", WATCH_X);
@@ -1376,8 +1393,8 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
     struct VoxelEvidence
     {
         float sum = 0.0f;
-        uint16_t n_hit = 0;   // diagnostic (watch probe) only
-        uint16_t n_free = 0;  // diagnostic (watch probe) only
+        uint32_t n_hit = 0;   // hit_dominant mode + watch probe
+        uint32_t n_free = 0;  // diagnostic (watch probe) only
     };
     std::unordered_map<openvdb::Coord, VoxelEvidence, CoordHash> ll_delta;
     ll_delta.reserve(xyz->size() * 8);
@@ -1447,7 +1464,12 @@ void VDBMap::update_occmap(openvdb::FloatGrid::Ptr grid_map,
             // to [L_FREE_FRAME, +L_OCCU] to remove ray-count amplification
             // (single-cloud +-3 swings across the threshold = flicker).
             float dL = ev.sum;
-            if (OCC_FRAME_CLAMP)
+            if (OCC_HIT_DOMINANT)
+            {
+                dL = (ev.n_hit > 0) ? static_cast<float>(L_OCCU)
+                                    : static_cast<float>(L_FREE_FRAME);
+            }
+            else if (OCC_FRAME_CLAMP)
             {
                 dL = std::clamp(dL, static_cast<float>(L_FREE_FRAME),
                                 static_cast<float>(L_OCCU));

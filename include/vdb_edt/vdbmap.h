@@ -192,6 +192,18 @@ private:
     bool OCC_FRAME_CLAMP = false;
     double L_FREE_FRAME = -0.35;
 
+    // occ_update_mode: how one cloud's evidence for a voxel becomes its delta.
+    //  "ray_sum" (default, legacy): the per-ray sum above, i.e. a hit-FRACTION
+    //    test; a sub-voxel object (wire, cable, thin pipe) whose few hits are
+    //    outnumbered by rays passing beside it in the same voxel is carved free.
+    //  "hit_dominant": any hit in this cloud -> +L_OCCU, otherwise L_FREE_FRAME,
+    //    i.e. a hit-FREQUENCY test over clouds. A voxel stays occupied while it
+    //    is hit in more than |L_FREE_FRAME| / (L_OCCU + |L_FREE_FRAME|) of the
+    //    clouds that see through it, and a saturated voxel clears after
+    //    (L_MAX - L_THRESH) / |L_FREE_FRAME| such clouds. Never-hit voxels turn
+    //    free on their first pass-through, as before.
+    bool OCC_HIT_DOMINANT = false;
+
     // Path-shortening standoff: banded segment checks require interior
     // voxels to keep 1 voxel from occ-inflated space (see the *_banded
     // segment checks). false = banded variants behave exactly like plain.
