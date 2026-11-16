@@ -176,33 +176,29 @@ private:
     double START_RANGE, SENSOR_RANGE;
     int HIT_THICKNESS;
 
-    // Flicker robustness (default false = legacy bit-identical; the map
-    // stays a single-value log-odds grid with a single threshold).
-    // OCC_FRAME_CLAMP bounds the per-voxel PER-CLOUD delta to
-    // [L_FREE_FRAME, +L_OCCU] while keeping the per-ray probabilistic sum:
-    // the hit:miss RATIO already encodes partial occupancy correctly (a
-    // voxel is net-positive iff its hit fraction exceeds the L_FREE/L_OCCU
-    // odds, ~11%), so thin obstacles and boundary-straddling surface voxels
-    // classify exactly as in legacy; what the clamp removes is the RAY-COUNT
-    // amplification (a single cloud swinging a voxel by +-3 across the
-    // threshold), which is the boundary/edge-bleed flicker mechanism. A new
-    // real obstacle still registers in one cloud (any net-positive frame
-    // crosses the unknown->occupied threshold); dense-ray ghost erase is
-    // capped at L_FREE_FRAME per cloud (~1 s from saturation @10 Hz).
-    bool OCC_FRAME_CLAMP = false;
-    double L_FREE_FRAME = -0.35;
-
-    // occ_update_mode: how one cloud's evidence for a voxel becomes its delta.
-    //  "ray_sum" (default, legacy): the per-ray sum above, i.e. a hit-FRACTION
-    //    test; a sub-voxel object (wire, cable, thin pipe) whose few hits are
+    // How one cloud's evidence for a voxel becomes its log-odds delta
+    // (param occ_update_mode).
+    //  "hit_dominant" (default): any hit in this cloud -> +L_OCCU, otherwise
+    //    L_FREE_FRAME. This is a hit-FREQUENCY test over clouds, i.e. "is there
+    //    anything in this voxel", which is what collision checking needs. A
+    //    voxel stays occupied while it is hit in more than
+    //    |L_FREE_FRAME| / (L_OCCU + |L_FREE_FRAME|) of the clouds that see
+    //    through it; a single spurious hit lives ~L_OCCU / |L_FREE_FRAME| such
+    //    clouds; a saturated voxel clears after (L_MAX - L_THRESH) /
+    //    |L_FREE_FRAME|. Never-hit voxels turn free on their first pass-through.
+    //    Same hit priority as OctoMap's per-scan update.
+    //  "ray_sum" (legacy): the per-ray sum, a hit-FRACTION (density) test.
+    //    A sub-voxel object (wire, cable, thin pipe) whose few hits are
     //    outnumbered by rays passing beside it in the same voxel is carved free.
-    //  "hit_dominant": any hit in this cloud -> +L_OCCU, otherwise L_FREE_FRAME,
-    //    i.e. a hit-FREQUENCY test over clouds. A voxel stays occupied while it
-    //    is hit in more than |L_FREE_FRAME| / (L_OCCU + |L_FREE_FRAME|) of the
-    //    clouds that see through it, and a saturated voxel clears after
-    //    (L_MAX - L_THRESH) / |L_FREE_FRAME| such clouds. Never-hit voxels turn
-    //    free on their first pass-through, as before.
-    bool OCC_HIT_DOMINANT = false;
+    //    Kept for comparison / old configs.
+    bool OCC_HIT_DOMINANT = true;
+    double L_FREE_FRAME = -0.1;
+
+    // ray_sum only: OCC_FRAME_CLAMP bounds the per-cloud delta to
+    // [L_FREE_FRAME, +L_OCCU] while keeping the per-ray sum, removing the
+    // ray-count amplification (one cloud swinging a voxel by +-3 across the
+    // threshold) behind boundary/edge-bleed flicker.
+    bool OCC_FRAME_CLAMP = false;
 
     // Path-shortening standoff: banded segment checks require interior
     // voxels to keep 1 voxel from occ-inflated space (see the *_banded

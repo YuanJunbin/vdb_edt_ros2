@@ -13,6 +13,8 @@ vdb_map:
     l_min:   -2.0
     l_max:    3.5
     l_thresh: 0.0
+    occ_update_mode: "hit_dominant"   # or "ray_sum" (legacy hit-fraction rule)
+    l_free_frame: -0.1                # hit_dominant: delta for a cloud that sees through a voxel without hitting it
 
     vox_size: 0.2
     start_range: 0.0

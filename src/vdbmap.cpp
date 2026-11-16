@@ -295,7 +295,7 @@ void VDBMap::setup_parameters()
     node_handle_->declare_parameter<double>("l_thresh", L_THRESH);
     node_handle_->declare_parameter<bool>("occ_frame_clamp", OCC_FRAME_CLAMP);
     node_handle_->declare_parameter<double>("l_free_frame", L_FREE_FRAME);
-    node_handle_->declare_parameter<std::string>("occ_update_mode", "ray_sum");
+    node_handle_->declare_parameter<std::string>("occ_update_mode", "hit_dominant");
     node_handle_->declare_parameter<bool>("shorten_band_clearance", SHORTEN_BAND_CLEARANCE);
     node_handle_->declare_parameter<bool>("debug_watch_voxel", DEBUG_WATCH_VOXEL);
     node_handle_->declare_parameter<double>("watch_x", WATCH_X);
@@ -462,12 +462,12 @@ bool VDBMap::load_mapping_para()
     report_bool("occ_frame_clamp", OCC_FRAME_CLAMP);
     report_double("l_free_frame", L_FREE_FRAME);
     {
-        std::string mode = "ray_sum";
+        std::string mode = "hit_dominant";
         node_handle_->get_parameter("occ_update_mode", mode);
         if (mode != "ray_sum" && mode != "hit_dominant")
         {
-            RCLCPP_ERROR(log, "Unknown occ_update_mode '%s'; using ray_sum", mode.c_str());
-            mode = "ray_sum";
+            RCLCPP_ERROR(log, "Unknown occ_update_mode '%s'; using hit_dominant", mode.c_str());
+            mode = "hit_dominant";
         }
         OCC_HIT_DOMINANT = (mode == "hit_dominant");
         RCLCPP_INFO(log, "Parameter occ_update_mode set to: %s", mode.c_str());
