@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 #include <openvdb/openvdb.h>
 
@@ -217,6 +219,100 @@ inline bool rayTraceVisitClear(const openvdb::math::Transform &grid_tf,
         }
     }
     return true;
+}
+
+// Is the straight segment between the CENTRES of voxels c0 and c1 disjoint
+// from every blocked voxel cube grown by `growth` voxels on each face?
+// Cubes are closed sets, so a segment that only touches a grown cube is not
+// clear. Requires 0 <= growth < 0.5.
+//
+// This is the line of sight for anything a convex corridor is later built
+// around: the corridor builder separates the segment from the same grown
+// cubes, which is possible exactly when this returns true. A plain voxel
+// traversal is not enough for that. Where a segment runs through a voxel
+// edge or vertex it visits the cells on one side only, and which side is
+// decided by rounding, so a blocked cell that the segment touches goes
+// unseen.
+//
+// Method: walk the voxels the segment crosses. Every point of the segment
+// lies in the closure of a walked voxel, and a grown cube that reaches that
+// point belongs to that voxel or to one of its 26 neighbours. So for each
+// walked voxel, each of the 27 cells is tested against the segment with the
+// slab test (the segment parameter interval inside the grown cube, per axis,
+// intersected over the axes), and `blocked` is asked only about the cells
+// the segment reaches. The order in which the walk resolves ties does not
+// affect the result.
+//
+// The end points are integers and the ungrown faces are half-integers, so
+// for growth == 0 the slab quotients of a segment through an edge are equal
+// rationals and IEEE division returns the same double for both: touching is
+// detected exactly. For growth > 0 the intervals of a touched cube overlap by
+// a margin far above rounding.
+template <typename BlockedFn>
+inline bool segmentClearOfGrownCubes(const openvdb::Coord &c0,
+                                     const openvdb::Coord &c1,
+                                     double growth,
+                                     BlockedFn &&blocked)
+{
+    const openvdb::Vec3d p0(c0.x(), c0.y(), c0.z());
+    const openvdb::Vec3d p1(c1.x(), c1.y(), c1.z());
+    const double d[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    const double half = 0.5 + growth;
+
+    // Does the segment meet the closed grown cube of voxel n?
+    const auto reaches = [&](const openvdb::Coord &n)
+    {
+        double t_lo = 0.0;
+        double t_hi = 1.0;
+        for (int a = 0; a < 3; ++a)
+        {
+            const double rel = static_cast<double>(n[a] - c0[a]);
+            if (d[a] == 0.0)
+            {
+                if (std::abs(rel) > half)
+                {
+                    return false;
+                }
+                continue;
+            }
+            // Divide (do not multiply by a reciprocal): see the note on
+            // exact touching above.
+            double t1 = (rel - half) / d[a];
+            double t2 = (rel + half) / d[a];
+            if (t1 > t2)
+            {
+                std::swap(t1, t2);
+            }
+            t_lo = std::max(t_lo, t1);
+            t_hi = std::min(t_hi, t2);
+            if (t_lo > t_hi)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    return traverseSegment(
+        p0, p1,
+        [&](const openvdb::Coord &v, double, bool)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dz = -1; dz <= 1; ++dz)
+                    {
+                        const openvdb::Coord n = v.offsetBy(dx, dy, dz);
+                        if (reaches(n) && blocked(n))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        });
 }
 
 }  // namespace ffa

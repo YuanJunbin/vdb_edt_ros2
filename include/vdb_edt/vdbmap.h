@@ -157,6 +157,15 @@ public:
     bool ray_all_inflated_clear_index(const openvdb::Coord &c0,
                                       const openvdb::Coord &c1) const;
 
+    // Line of sight for shortening a path that a convex corridor is built
+    // around: true iff the segment between the centres of c0 and c1 is
+    // disjoint from every inflated voxel cube (occupancy or frontier
+    // inflation) grown by growth_world metres per face. Touching counts as
+    // blocked. See ffa::segmentClearOfGrownCubes.
+    bool segment_clear_of_grown_inflated_index(const openvdb::Coord &c0,
+                                               const openvdb::Coord &c1,
+                                               double growth_world) const;
+
     openvdb::math::Transform::ConstPtr get_grid_transform() const;
 
     static constexpr int FRONTIER_INFLATION_DELTA = 100000;

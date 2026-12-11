@@ -946,6 +946,30 @@ bool VDBMap::ray_all_inflated_clear_index(const openvdb::Coord &c0,
         });
 }
 
+bool VDBMap::segment_clear_of_grown_inflated_index(const openvdb::Coord &c0,
+                                                   const openvdb::Coord &c1,
+                                                   double growth_world) const
+{
+    if (!grid_inflated_)
+    {
+        return false;
+    }
+    const double growth = std::max(growth_world, 0.0) / VOX_SIZE;
+    if (!(growth < 0.5))
+    {
+        return false;
+    }
+    std::shared_lock<std::shared_mutex> rlk(map_mutex);
+    openvdb::Int32Grid::ConstAccessor inf_acc = grid_inflated_->getConstAccessor();
+    return ffa::segmentClearOfGrownCubes(
+        c0, c1, growth,
+        [&](const openvdb::Coord &vox) {
+            int inflate_val = 0;
+            const bool active = query_is_inflated_at_index(vox, inflate_val, inf_acc);
+            return active && inflate_val > 0;
+        });
+}
+
 // Banded variants for path SHORTENING: interior voxels must additionally
 // keep one voxel of standoff from occ-inflated space (none of the 6 face
 // neighbors occ-blocked) so shortcuts cannot be pulled taut against the
