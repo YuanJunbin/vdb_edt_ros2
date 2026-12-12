@@ -149,8 +149,6 @@ public:
 
     bool ray_inflated_clear_index_banded(const openvdb::Coord &c0,
                                          const openvdb::Coord &c1) const;
-    bool ray_all_inflated_clear_index_banded(const openvdb::Coord &c0,
-                                             const openvdb::Coord &c1) const;
     bool ray_inflated_clear_index(const openvdb::Coord &c0,
                                   const openvdb::Coord &c1) const;
 

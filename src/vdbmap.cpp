@@ -970,13 +970,13 @@ bool VDBMap::segment_clear_of_grown_inflated_index(const openvdb::Coord &c0,
         });
 }
 
-// Banded variants for path SHORTENING: interior voxels must additionally
+// Banded variant for path SHORTENING: interior voxels must additionally
 // keep one voxel of standoff from occ-inflated space (none of the 6 face
 // neighbors occ-blocked) so shortcuts cannot be pulled taut against the
 // inflation boundary, where +-1-voxel occupancy breathing invalidates them
 // mid-flight. Segment ENDPOINTS are exempt from the band (they are given
 // path points, possibly legitimately wall-adjacent). With
-// SHORTEN_BAND_CLEARANCE=false these are identical to the plain variants.
+// SHORTEN_BAND_CLEARANCE=false it is identical to the plain variant.
 // The greedy shorteners degrade gracefully: a span that cannot be shortcut
 // under the band simply keeps its raw A* waypoints (feasibility never
 // shrinks - the raw path itself is not re-tested here).
@@ -1008,55 +1008,6 @@ bool VDBMap::ray_inflated_clear_index_banded(const openvdb::Coord &c0,
         grid_inflated_->transform().indexToWorld(c1),
         [&](const openvdb::Coord &vox) {
             if (occ_blocked(vox))
-            {
-                return true;
-            }
-            static const int face[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
-                                           {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-            for (const auto &f : face)
-            {
-                if (occ_blocked(vox.offsetBy(f[0], f[1], f[2])))
-                {
-                    return true; // inside the boundary band
-                }
-            }
-            return false;
-        });
-}
-
-bool VDBMap::ray_all_inflated_clear_index_banded(const openvdb::Coord &c0,
-                                                 const openvdb::Coord &c1) const
-{
-    if (!SHORTEN_BAND_CLEARANCE)
-    {
-        return ray_all_inflated_clear_index(c0, c1);
-    }
-    if (!grid_inflated_)
-    {
-        return false;
-    }
-    std::shared_lock<std::shared_mutex> rlk(map_mutex);
-    openvdb::Int32Grid::ConstAccessor inf_acc = grid_inflated_->getConstAccessor();
-    const auto any_blocked = [&](const openvdb::Coord &vox) {
-        int inflate_val = 0;
-        const bool active = query_is_inflated_at_index(vox, inflate_val, inf_acc);
-        return active && inflate_val > 0;
-    };
-    const auto occ_blocked = [&](const openvdb::Coord &vox) {
-        int inflate_val = 0;
-        const bool active = query_is_inflated_at_index(vox, inflate_val, inf_acc);
-        return active && (inflate_val % FRONTIER_INFLATION_DELTA) > 0;
-    };
-    if (any_blocked(c0) || any_blocked(c1))
-    {
-        return false;
-    }
-    return ffa::rayTraceVisitClear(
-        grid_inflated_->transform(),
-        grid_inflated_->transform().indexToWorld(c0),
-        grid_inflated_->transform().indexToWorld(c1),
-        [&](const openvdb::Coord &vox) {
-            if (any_blocked(vox))
             {
                 return true;
             }
