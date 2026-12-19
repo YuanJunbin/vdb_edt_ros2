@@ -315,4 +315,108 @@ inline bool segmentClearOfGrownCubes(const openvdb::Coord &c0,
         });
 }
 
+// The first blocked grown cube that the segment between the CENTRES of c0
+// and c1 meets, with the same cubes and the same notion of meeting as
+// segmentClearOfGrownCubes: it returns true exactly when that function
+// returns false. cube_out is the blocked voxel whose grown cube the segment
+// enters at the smallest segment parameter, t_out that parameter in [0, 1].
+// Cubes entered at the same parameter (a segment through an edge or a vertex
+// that several blocked cubes share) are ordered by coordinate, so the answer
+// does not depend on the order of the walk. Requires 0 <= growth < 0.5.
+//
+// A grown cube entered at parameter t is a 26-neighbour of (or equal to)
+// every walked voxel whose closure contains the segment point at t. So once
+// a walked voxel is left at a parameter not below the best entry found, no
+// later voxel can add an earlier one and the walk stops.
+template <typename BlockedFn>
+inline bool firstGrownCubeOnSegment(const openvdb::Coord &c0,
+                                    const openvdb::Coord &c1,
+                                    double growth,
+                                    BlockedFn &&blocked,
+                                    openvdb::Coord &cube_out,
+                                    double &t_out)
+{
+    const openvdb::Vec3d p0(c0.x(), c0.y(), c0.z());
+    const openvdb::Vec3d p1(c1.x(), c1.y(), c1.z());
+    const double d[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    const double half = 0.5 + growth;
+
+    // Parameter at which the segment enters the closed grown cube of voxel
+    // n; false when it does not meet it. Same arithmetic as the slab test of
+    // segmentClearOfGrownCubes.
+    const auto entry = [&](const openvdb::Coord &n, double &t_entry)
+    {
+        double t_lo = 0.0;
+        double t_hi = 1.0;
+        for (int a = 0; a < 3; ++a)
+        {
+            const double rel = static_cast<double>(n[a] - c0[a]);
+            if (d[a] == 0.0)
+            {
+                if (std::abs(rel) > half)
+                {
+                    return false;
+                }
+                continue;
+            }
+            double t1 = (rel - half) / d[a];
+            double t2 = (rel + half) / d[a];
+            if (t1 > t2)
+            {
+                std::swap(t1, t2);
+            }
+            t_lo = std::max(t_lo, t1);
+            t_hi = std::min(t_hi, t2);
+            if (t_lo > t_hi)
+            {
+                return false;
+            }
+        }
+        t_entry = t_lo;
+        return true;
+    };
+
+    bool found = false;
+    openvdb::Coord best(0, 0, 0);
+    double best_t = 0.0;
+    traverseSegment(
+        p0, p1,
+        [&](const openvdb::Coord &v, double t_exit, bool)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dz = -1; dz <= 1; ++dz)
+                    {
+                        const openvdb::Coord n = v.offsetBy(dx, dy, dz);
+                        double t_entry = 0.0;
+                        if (!entry(n, t_entry))
+                        {
+                            continue;
+                        }
+                        if (found && (t_entry > best_t || (t_entry == best_t && !(n < best))))
+                        {
+                            continue;
+                        }
+                        if (blocked(n))
+                        {
+                            found = true;
+                            best = n;
+                            best_t = t_entry;
+                        }
+                    }
+                }
+            }
+            return !(found && best_t <= t_exit);
+        });
+
+    if (found)
+    {
+        cube_out = best;
+        t_out = best_t;
+    }
+    return found;
+}
+
 }  // namespace ffa
